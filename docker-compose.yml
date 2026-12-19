@@ -5,12 +5,14 @@ x-limiter-common: &limiter-common
     LIMITER_BACKEND: "redis"
     LIMITER_ALGORITHM: "token_bucket"
     LIMITER_FAILURE_MODE: "FAIL_OPEN"
+    TRUST_PROXY: "true"
     RATE_LIMIT_MAX_REQUESTS: "5"
     RATE_LIMIT_WINDOW_MILLIS: "10000"
     LIMITER_BURST_CAPACITY: "5"
     LIMITER_REFILL_RATE_PER_SECOND: "0.5"
     REDIS_HOST: "redis"
     REDIS_PORT: "6379"
+    REDIS_PASSWORD: "dev-strong-password"
     REDIS_TIMEOUT_MS: "200"
   depends_on:
     redis:
@@ -20,11 +22,9 @@ services:
   redis:
     image: redis:7-alpine
     container_name: rate-limiter-redis
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
-    ports:
-      - "6379:6379"
+    command: ["redis-server", "--requirepass", "dev-strong-password", "--save", "", "--appendonly", "no"]
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "redis-cli", "-a", "dev-strong-password", "ping"]
       interval: 5s
       timeout: 3s
       retries: 5
@@ -32,17 +32,23 @@ services:
   limiter-node-1:
     <<: *limiter-common
     container_name: rate-limiter-1
-    ports:
-      - "8081:8080"
 
   limiter-node-2:
     <<: *limiter-common
     container_name: rate-limiter-2
-    ports:
-      - "8082:8080"
 
   limiter-node-3:
     <<: *limiter-common
     container_name: rate-limiter-3
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: rate-limiter-nginx
     ports:
-      - "8083:8080"
+      - "8080:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - limiter-node-1
+      - limiter-node-2
+      - limiter-node-3

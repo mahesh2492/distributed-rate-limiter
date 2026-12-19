@@ -5,10 +5,12 @@ import com.sun.net.httpserver.HttpServer;
 import org.ratelimiter.http.ClientKeyResolver;
 import org.ratelimiter.http.RateLimitMiddleware;
 import org.ratelimiter.limiter.*;
+import org.ratelimiter.metrics.RateLimitMetrics;
 import org.ratelimiter.model.FailureMode;
 import org.ratelimiter.model.RateLimitPolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import redis.clients.jedis.Jedis;
 import redis.clients.jedis.JedisPool;
 import redis.clients.jedis.JedisPoolConfig;
 
@@ -17,6 +19,7 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.TimeZone;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -49,6 +52,7 @@ public class Main {
                 )
         );
 
+        RateLimitMetrics metrics = new RateLimitMetrics();
         JedisPool jedisPool;
         RateLimiter limiter;
 
@@ -64,17 +68,24 @@ public class Main {
             poolConfig.setMaxIdle(poolMaxTotal);
             poolConfig.setMinIdle(4);
             poolConfig.setBlockWhenExhausted(true);
-            poolConfig.setMaxWait(java.time.Duration.ofMillis(poolMaxWaitMs));
+            poolConfig.setMaxWait(Duration.ofMillis(poolMaxWaitMs));
             poolConfig.setTestOnBorrow(false);
             poolConfig.setTestWhileIdle(true);
 
-            jedisPool = new JedisPool(poolConfig, redisHost, redisPort, redisTimeoutMs);
-            limiter = createRedisLimiter(algorithm, jedisPool);
+            String redisPassword = System.getenv("REDIS_PASSWORD");
+            if (redisPassword != null && !redisPassword.isBlank()) {
+                jedisPool = new JedisPool(poolConfig, redisHost, redisPort, redisTimeoutMs, redisPassword);
+            } else {
+                jedisPool = new JedisPool(poolConfig, redisHost, redisPort, redisTimeoutMs);
+            }
+
+            RateLimiter redisLimiter = createRedisLimiter(algorithm, jedisPool);
+            RateLimiter localFallback = createInMemoryLimiter(algorithm);
+            limiter = new CircuitBreakerRateLimiter(redisLimiter, localFallback, metrics, 3, 5_000L);
         } else if ("memory".equals(backend)) {
             jedisPool = null;
             limiter = createInMemoryLimiter(algorithm);
         } else {
-            jedisPool = null;
             throw new IllegalArgumentException("Unknown LIMITER_BACKEND: " + backend);
         }
 
@@ -88,7 +99,7 @@ public class Main {
         );
         ExecutorService executor = Executors.newFixedThreadPool(16);
 
-        HttpServer server = startServer(port, limiter, policy, executor);
+        HttpServer server = startServer(port, limiter, policy, executor, metrics, jedisPool);
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             log.info("Shutting down rate limiter HTTP server...");
@@ -129,11 +140,24 @@ public class Main {
             default -> throw new IllegalArgumentException("Unknown LIMITER_ALGORITHM: " + algorithm);
         };
     }
+
+    // Overload kept for any existing tests calling the 4-arg signature
     static HttpServer startServer(
             int port,
             RateLimiter limiter,
             RateLimitPolicy policy,
             ExecutorService executor
+    ) throws IOException {
+        return startServer(port, limiter, policy, executor, new RateLimitMetrics(), null);
+    }
+
+    static HttpServer startServer(
+            int port,
+            RateLimiter limiter,
+            RateLimitPolicy policy,
+            ExecutorService executor,
+            RateLimitMetrics metrics,
+            JedisPool jedisPool
     ) throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress(port), 128);
         server.setExecutor(executor);
@@ -141,8 +165,11 @@ public class Main {
         ClientKeyResolver keyResolver = new ClientKeyResolver();
 
         server.createContext("/health", Main::handleHealth);
+        server.createContext("/health/live", Main::handleHealth);
+        server.createContext("/health/ready", exchange -> handleReady(exchange, jedisPool));
+        server.createContext("/metrics", exchange -> handleMetrics(exchange, metrics, jedisPool));
         server.createContext("/api/v1/resource",
-                new RateLimitMiddleware(limiter, policy, keyResolver, Main::handleResource));
+                new RateLimitMiddleware(limiter, policy, keyResolver, metrics, Main::handleResource));
 
         server.start();
         return server;
@@ -154,6 +181,40 @@ public class Main {
             return;
         }
         sendJson(exchange, 200, "{\"status\":\"UP\"}");
+    }
+
+    private static void handleReady(HttpExchange exchange, JedisPool jedisPool) throws IOException {
+        if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+            sendJson(exchange, 405, "{\"error\":\"Method not allowed\"}");
+            return;
+        }
+        boolean ready = true;
+        if (jedisPool != null) {
+            try (Jedis jedis = jedisPool.getResource()) {
+                ready = "PONG".equalsIgnoreCase(jedis.ping());
+            } catch (Exception e) {
+                log.warn("Readiness check failed: {}", e.getMessage());
+                ready = false;
+            }
+        }
+        if (ready) {
+            sendJson(exchange, 200, "{\"status\":\"READY\"}");
+        } else {
+            sendJson(exchange, 503, "{\"status\":\"NOT_READY\"}");
+        }
+    }
+
+    private static void handleMetrics(HttpExchange exchange, RateLimitMetrics metrics, JedisPool jedisPool) throws IOException {
+        if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+            sendJson(exchange, 405, "{\"error\":\"Method not allowed\"}");
+            return;
+        }
+        byte[] bytes = metrics.toPrometheus(jedisPool).getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
+        exchange.sendResponseHeaders(200, bytes.length);
+        try (OutputStream os = exchange.getResponseBody()) {
+            os.write(bytes);
+        }
     }
 
     private static void handleResource(HttpExchange exchange) throws IOException {
