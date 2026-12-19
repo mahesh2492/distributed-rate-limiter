@@ -6,10 +6,13 @@ import org.ratelimiter.http.ClientKeyResolver;
 import org.ratelimiter.http.RateLimitMiddleware;
 import org.ratelimiter.limiter.InMemoryFixedWindowLimiter;
 import org.ratelimiter.limiter.RateLimiter;
+import org.ratelimiter.limiter.RedisFixedWindowLimiter;
 import org.ratelimiter.model.FailureMode;
 import org.ratelimiter.model.RateLimitPolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import redis.clients.jedis.JedisPool;
+import redis.clients.jedis.JedisPoolConfig;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -30,8 +33,9 @@ public class Main {
         int port = Integer.parseInt(System.getenv().getOrDefault("SERVER_PORT", "8080"));
         int maxRequests = Integer.parseInt(System.getenv().getOrDefault("RATE_LIMIT_MAX_REQUESTS", "5"));
         long windowMillis = Long.parseLong(System.getenv().getOrDefault("RATE_LIMIT_WINDOW_MILLIS", "10000"));
+        String backend = System.getenv().getOrDefault("LIMITER_BACKEND", "in-memory");
 
-        RateLimiter limiter = new InMemoryFixedWindowLimiter();
+        RateLimiter limiter = createLimiter(backend);
         RateLimitPolicy policy = new RateLimitPolicy("default-api", maxRequests, windowMillis, FailureMode.FAIL_OPEN);
         ExecutorService executor = Executors.newFixedThreadPool(16);
 
@@ -53,6 +57,26 @@ public class Main {
 
         log.info("Distributed Rate Limiter (Phase 1: In-Memory Fixed Window) started on port {}",
                 server.getAddress().getPort());
+    }
+
+    private static RateLimiter createLimiter(String backend) {
+        if ("redis".equalsIgnoreCase(backend)) {
+            String redisHost = System.getenv().getOrDefault("REDIS_HOST", "localhost");
+            int redisPort = Integer.parseInt(System.getenv().getOrDefault("REDIS_PORT", "6379"));
+            int timeoutMillis = Integer.parseInt(System.getenv().getOrDefault("REDIS_TIMEOUT_MILLIS", "2000"));
+
+            JedisPoolConfig poolConfig = new JedisPoolConfig();
+            poolConfig.setMaxTotal(32);
+            poolConfig.setMaxIdle(16);
+            poolConfig.setMinIdle(4);
+
+            JedisPool jedisPool = new JedisPool(poolConfig, redisHost, redisPort, timeoutMillis);
+            log.info("Configured RedisFixedWindowLimiter at {}:{} (timeout={}ms)", redisHost, redisPort, timeoutMillis);
+            return new RedisFixedWindowLimiter(jedisPool);
+        }
+
+        log.info("Configured InMemoryFixedWindowLimiter");
+        return new InMemoryFixedWindowLimiter();
     }
 
     static HttpServer startServer(
