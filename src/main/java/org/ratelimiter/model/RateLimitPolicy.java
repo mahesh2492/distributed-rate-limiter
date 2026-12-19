@@ -6,7 +6,9 @@ public record RateLimitPolicy(
         String name,
         int maxRequests,
         long windowMillis,
-        FailureMode failureMode
+        FailureMode failureMode,
+        int burstCapacity,
+        double refillRatePerSecond
 ) {
     public RateLimitPolicy {
         if (name == null || name.isBlank()) {
@@ -20,5 +22,31 @@ public record RateLimitPolicy(
             throw new IllegalArgumentException("windowMillis must be positive");
         }
         Objects.requireNonNull(failureMode, "failureMode must not be null");
+
+        if (burstCapacity <= 0) {
+            throw new IllegalArgumentException("burstCapacity must be > 0");
+        }
+        if (refillRatePerSecond <= 0.0) {
+            throw new IllegalArgumentException("refillRatePerSecond must be > 0");
+        }
+    }
+
+    /**
+     * Backward-compatible constructor: derives burstCapacity = maxRequests
+     * and refillRatePerSecond = maxRequests / (windowMillis / 1000.0).
+     */
+    public RateLimitPolicy(String name, int maxRequests, long windowMillis, FailureMode failureMode) {
+        this(
+                name,
+                maxRequests,
+                windowMillis,
+                failureMode,
+                maxRequests,
+                maxRequests / (windowMillis / 1000.0)
+        );
+    }
+
+    public double refillRatePerMs() {
+        return refillRatePerSecond / 1000.0;
     }
 }

@@ -82,6 +82,7 @@ public class Main {
         return switch (algorithm) {
             case "fixed_window" -> new RedisFixedWindowLimiter(jedisPool);
             case "sliding_window_counter" -> new RedisSlidingWindowCounterLimiter(jedisPool);
+            case "token_bucket" -> new RedisTokenBucketLimiter(jedisPool);
             default -> throw new IllegalArgumentException("Unknown LIMITER_ALGORITHM: " + algorithm);
         };
     }
@@ -90,6 +91,7 @@ public class Main {
         return switch (algorithm) {
             case "fixed_window" -> new InMemoryFixedWindowLimiter(Clock.systemUTC());
             case "sliding_window_counter" -> new InMemorySlidingWindowCounterLimiter(Clock.systemUTC());
+            case "token_bucket" -> new InMemoryTokenBucketLimiter(Clock.systemUTC());
             default -> throw new IllegalArgumentException("Unknown LIMITER_ALGORITHM: " + algorithm);
         };
     }
