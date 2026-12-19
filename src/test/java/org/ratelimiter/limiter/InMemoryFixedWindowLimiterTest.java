@@ -218,4 +218,36 @@ class InMemoryFixedWindowLimiterTest {
         assertThrows(IllegalArgumentException.class, () -> limiter.tryAcquire("   ", policy));
         assertThrows(NullPointerException.class, () -> limiter.tryAcquire("user-1", null));
     }
+
+    @Test
+    void demonstratesFixedWindowBoundaryBurstAllowsDoubleTraffic() {
+        // Policy: max 5 requests per 10-second window
+        RateLimitPolicy policy = new RateLimitPolicy("boundary-burst", 5, 10_000L, FailureMode.FAIL_OPEN);
+        String clientKey = "user:burst-client";
+
+        // Window 1: [00:00.000, 00:10.000)
+        // Client sends 5 requests at the very end of Window 1 (00:09.900)
+        clock.advanceMillis(9_900);
+        for (int i = 0; i < 5; i++) {
+            assertTrue(limiter.tryAcquire(clientKey, policy).allowed(),
+                    "Request " + (i + 1) + " at end of window 1 should be allowed");
+        }
+
+        // Window 2: [00:10.000, 00:20.000)
+        // Just 200 ms later (00:10.100), client sends 5 more requests
+        clock.advanceMillis(200);
+        int allowedInWindow2 = 0;
+        for (int i = 0; i < 5; i++) {
+            if (limiter.tryAcquire(clientKey, policy).allowed()) {
+                allowedInWindow2++;
+            }
+        }
+
+        // Proof of the flaw: Fixed Window resets at 00:10.000, so all 5 are allowed again.
+        // Total: 10 requests in 200 ms (2x the configured limit of 5 per 10 s).
+        assertEquals(5, allowedInWindow2,
+                "Fixed window allows a full second batch 200ms later (10 reqs in 200ms)");
+    }
+
+
 }
