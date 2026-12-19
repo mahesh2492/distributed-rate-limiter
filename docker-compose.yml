@@ -1,12 +1,48 @@
+x-limiter-common: &limiter-common
+  build: .
+  environment:
+    SERVER_PORT: "8080"
+    LIMITER_BACKEND: "redis"
+    LIMITER_ALGORITHM: "token_bucket"
+    LIMITER_FAILURE_MODE: "FAIL_OPEN"
+    RATE_LIMIT_MAX_REQUESTS: "5"
+    RATE_LIMIT_WINDOW_MILLIS: "10000"
+    LIMITER_BURST_CAPACITY: "5"
+    LIMITER_REFILL_RATE_PER_SECOND: "0.5"
+    REDIS_HOST: "redis"
+    REDIS_PORT: "6379"
+    REDIS_TIMEOUT_MS: "200"
+  depends_on:
+    redis:
+      condition: service_healthy
+
 services:
   redis:
     image: redis:7-alpine
     container_name: rate-limiter-redis
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
     ports:
       - "6379:6379"
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 5
+
+  limiter-node-1:
+    <<: *limiter-common
+    container_name: rate-limiter-1
+    ports:
+      - "8081:8080"
+
+  limiter-node-2:
+    <<: *limiter-common
+    container_name: rate-limiter-2
+    ports:
+      - "8082:8080"
+
+  limiter-node-3:
+    <<: *limiter-common
+    container_name: rate-limiter-3
+    ports:
+      - "8083:8080"

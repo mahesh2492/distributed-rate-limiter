@@ -34,6 +34,20 @@ public class Main {
         long windowMillis = Long.parseLong(System.getenv().getOrDefault("RATE_LIMIT_WINDOW_MILLIS", "10000"));
         String backend = System.getenv().getOrDefault("LIMITER_BACKEND", "memory").toLowerCase();
         String algorithm = System.getenv().getOrDefault("LIMITER_ALGORITHM", "sliding_window_counter").toLowerCase();
+        FailureMode failureMode = FailureMode.valueOf(
+                System.getenv().getOrDefault("LIMITER_FAILURE_MODE", "FAIL_OPEN").toUpperCase()
+        );
+
+        // Token Bucket independent knobs (default to derived values when unset)
+        int burstCapacity = Integer.parseInt(
+                System.getenv().getOrDefault("LIMITER_BURST_CAPACITY", String.valueOf(maxRequests))
+        );
+        double refillRatePerSecond = Double.parseDouble(
+                System.getenv().getOrDefault(
+                        "LIMITER_REFILL_RATE_PER_SECOND",
+                        String.valueOf(maxRequests / (windowMillis / 1000.0))
+                )
+        );
 
         JedisPool jedisPool;
         RateLimiter limiter;
@@ -41,7 +55,20 @@ public class Main {
         if ("redis".equals(backend)) {
             String redisHost = System.getenv().getOrDefault("REDIS_HOST", "localhost");
             int redisPort = Integer.parseInt(System.getenv().getOrDefault("REDIS_PORT", "6379"));
-            jedisPool = new JedisPool(redisHost, redisPort);
+            int redisTimeoutMs = Integer.parseInt(System.getenv().getOrDefault("REDIS_TIMEOUT_MS", "200"));
+            int poolMaxTotal = Integer.parseInt(System.getenv().getOrDefault("REDIS_POOL_MAX_TOTAL", "32"));
+            int poolMaxWaitMs = Integer.parseInt(System.getenv().getOrDefault("REDIS_POOL_MAX_WAIT_MS", "200"));
+
+            JedisPoolConfig poolConfig = new JedisPoolConfig();
+            poolConfig.setMaxTotal(poolMaxTotal);
+            poolConfig.setMaxIdle(poolMaxTotal);
+            poolConfig.setMinIdle(4);
+            poolConfig.setBlockWhenExhausted(true);
+            poolConfig.setMaxWait(java.time.Duration.ofMillis(poolMaxWaitMs));
+            poolConfig.setTestOnBorrow(false);
+            poolConfig.setTestWhileIdle(true);
+
+            jedisPool = new JedisPool(poolConfig, redisHost, redisPort, redisTimeoutMs);
             limiter = createRedisLimiter(algorithm, jedisPool);
         } else if ("memory".equals(backend)) {
             jedisPool = null;
@@ -51,7 +78,14 @@ public class Main {
             throw new IllegalArgumentException("Unknown LIMITER_BACKEND: " + backend);
         }
 
-        RateLimitPolicy policy = new RateLimitPolicy("default-api", maxRequests, windowMillis, FailureMode.FAIL_OPEN);
+        RateLimitPolicy policy = new RateLimitPolicy(
+                "default-api",
+                maxRequests,
+                windowMillis,
+                failureMode,
+                burstCapacity,
+                refillRatePerSecond
+        );
         ExecutorService executor = Executors.newFixedThreadPool(16);
 
         HttpServer server = startServer(port, limiter, policy, executor);
