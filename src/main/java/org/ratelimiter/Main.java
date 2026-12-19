@@ -4,9 +4,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.ratelimiter.http.ClientKeyResolver;
 import org.ratelimiter.http.RateLimitMiddleware;
-import org.ratelimiter.limiter.InMemoryFixedWindowLimiter;
-import org.ratelimiter.limiter.RateLimiter;
-import org.ratelimiter.limiter.RedisFixedWindowLimiter;
+import org.ratelimiter.limiter.*;
 import org.ratelimiter.model.FailureMode;
 import org.ratelimiter.model.RateLimitPolicy;
 import org.slf4j.Logger;
@@ -18,6 +16,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.util.TimeZone;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -33,9 +32,25 @@ public class Main {
         int port = Integer.parseInt(System.getenv().getOrDefault("SERVER_PORT", "8080"));
         int maxRequests = Integer.parseInt(System.getenv().getOrDefault("RATE_LIMIT_MAX_REQUESTS", "5"));
         long windowMillis = Long.parseLong(System.getenv().getOrDefault("RATE_LIMIT_WINDOW_MILLIS", "10000"));
-        String backend = System.getenv().getOrDefault("LIMITER_BACKEND", "in-memory");
+        String backend = System.getenv().getOrDefault("LIMITER_BACKEND", "memory").toLowerCase();
+        String algorithm = System.getenv().getOrDefault("LIMITER_ALGORITHM", "sliding_window_counter").toLowerCase();
 
-        RateLimiter limiter = createLimiter(backend);
+        JedisPool jedisPool;
+        RateLimiter limiter;
+
+        if ("redis".equals(backend)) {
+            String redisHost = System.getenv().getOrDefault("REDIS_HOST", "localhost");
+            int redisPort = Integer.parseInt(System.getenv().getOrDefault("REDIS_PORT", "6379"));
+            jedisPool = new JedisPool(redisHost, redisPort);
+            limiter = createRedisLimiter(algorithm, jedisPool);
+        } else if ("memory".equals(backend)) {
+            jedisPool = null;
+            limiter = createInMemoryLimiter(algorithm);
+        } else {
+            jedisPool = null;
+            throw new IllegalArgumentException("Unknown LIMITER_BACKEND: " + backend);
+        }
+
         RateLimitPolicy policy = new RateLimitPolicy("default-api", maxRequests, windowMillis, FailureMode.FAIL_OPEN);
         ExecutorService executor = Executors.newFixedThreadPool(16);
 
@@ -53,32 +68,31 @@ public class Main {
                 executor.shutdownNow();
                 Thread.currentThread().interrupt();
             }
+
+            if (jedisPool != null) {
+                jedisPool.close();
+            }
         }));
 
-        log.info("Distributed Rate Limiter (Phase 1: In-Memory Fixed Window) started on port {}",
-                server.getAddress().getPort());
+        log.info("Distributed Rate Limiter started on port {} (backend={}, algorithm={})",
+                server.getAddress().getPort(), backend, algorithm);
     }
 
-    private static RateLimiter createLimiter(String backend) {
-        if ("redis".equalsIgnoreCase(backend)) {
-            String redisHost = System.getenv().getOrDefault("REDIS_HOST", "localhost");
-            int redisPort = Integer.parseInt(System.getenv().getOrDefault("REDIS_PORT", "6379"));
-            int timeoutMillis = Integer.parseInt(System.getenv().getOrDefault("REDIS_TIMEOUT_MILLIS", "2000"));
-
-            JedisPoolConfig poolConfig = new JedisPoolConfig();
-            poolConfig.setMaxTotal(32);
-            poolConfig.setMaxIdle(16);
-            poolConfig.setMinIdle(4);
-
-            JedisPool jedisPool = new JedisPool(poolConfig, redisHost, redisPort, timeoutMillis);
-            log.info("Configured RedisFixedWindowLimiter at {}:{} (timeout={}ms)", redisHost, redisPort, timeoutMillis);
-            return new RedisFixedWindowLimiter(jedisPool);
-        }
-
-        log.info("Configured InMemoryFixedWindowLimiter");
-        return new InMemoryFixedWindowLimiter();
+    private static RateLimiter createRedisLimiter(String algorithm, JedisPool jedisPool) {
+        return switch (algorithm) {
+            case "fixed_window" -> new RedisFixedWindowLimiter(jedisPool);
+            case "sliding_window_counter" -> new RedisSlidingWindowCounterLimiter(jedisPool);
+            default -> throw new IllegalArgumentException("Unknown LIMITER_ALGORITHM: " + algorithm);
+        };
     }
 
+    private static RateLimiter createInMemoryLimiter(String algorithm) {
+        return switch (algorithm) {
+            case "fixed_window" -> new InMemoryFixedWindowLimiter(Clock.systemUTC());
+            case "sliding_window_counter" -> new InMemorySlidingWindowCounterLimiter(Clock.systemUTC());
+            default -> throw new IllegalArgumentException("Unknown LIMITER_ALGORITHM: " + algorithm);
+        };
+    }
     static HttpServer startServer(
             int port,
             RateLimiter limiter,
