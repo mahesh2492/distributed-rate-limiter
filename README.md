@@ -3,6 +3,7 @@
 A production-grade HTTP rate limiter service built in pure Java 17 (`com.sun.net.httpserver.HttpServer`) and Redis, implemented incrementally with atomic Lua scripts, deterministic tests, and Architecture Decision Records (ADRs).
 
 ## Architecture
+![Distributed Rate Limiter Architecture](docs/architecture.png)
 - **Edge Load Balancer:** Nginx 1.27 (`:8080`) with HTTP/1.1 upstream keepalive pooling, `X-Forwarded-For` normalization, and `X-Request-Id` propagation.
 - **Stateless Limiter Nodes:** 3× Java 17 JVM instances (`limiter-node-1/2/3`) running behind Nginx with graceful shutdown hooks.
 - **Shared State:** Redis 7-alpine with password authentication (`REDIS_PASSWORD`), tuned `JedisPool`, and atomic Lua scripts using Redis server `TIME`.
