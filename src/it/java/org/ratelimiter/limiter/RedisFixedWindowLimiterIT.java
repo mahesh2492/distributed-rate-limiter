@@ -1,9 +1,8 @@
-package limiter;
+package org.ratelimiter.limiter;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.ratelimiter.limiter.RedisFixedWindowLimiter;
 import org.ratelimiter.model.FailureMode;
 import org.ratelimiter.model.RateLimitPolicy;
 import org.ratelimiter.model.RateLimitResult;
